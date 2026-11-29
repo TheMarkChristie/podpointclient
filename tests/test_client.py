@@ -17,10 +17,13 @@ import pytz
 from datetime import timedelta
 
 from podpointclient.endpoints import GOOGLE_BASE_URL, PASSWORD_VERIFY, API_BASE_URL, AUTH, CHARGE_SCHEDULES, CHARGES, FIRMWARE, PODS, SESSIONS, UNITS, USERS, CHARGE_OVERRIDE, MOBILE_API_BASE_URL, CHARGERS, CONNECTIVITY_STATUS
+from helpers import StandInSession
 
-@pytest.mark.asyncio
-@freeze_time("Jan 1st, 2022")
-async def test_async_credentials_verified():
+# 28 Nov 2026 clean-up (P9-5): the three credentials tests run on the stand-in session in helpers.py, so they run
+# whatever aiohttp and aioresponses are installed. Since 1.7.2 the credentials count as verified once Pod Point issues
+# a token and a session and answers the pods request: an account with no charger linked yet is a valid account, and
+# the integration's setup must not stop on it (the two tests below used to expect False).
+def credentials_session(pods_response) -> StandInSession:
     auth_response = {
         "idToken": "1234",
         "expiresIn": "1234",
@@ -32,75 +35,44 @@ async def test_async_credentials_verified():
             "user_id": "1234"
         }
     }
+    return StandInSession([
+        ("POST", f'{GOOGLE_BASE_URL}{PASSWORD_VERIFY}', [(200, auth_response)]),
+        ("POST", f'{API_BASE_URL}{SESSIONS}', [(200, session_response)]),
+        ("GET", f'{API_BASE_URL}{USERS}/1234{PODS}', [(200, pods_response)]),
+    ])
+
+@pytest.mark.asyncio
+@freeze_time("Jan 1st, 2022")
+async def test_async_credentials_verified():
     pods_response = {
         "pods": [
             json.load(open('./tests/fixtures/complete_pod.json'))
         ]
     }
-    
-    with aioresponses() as m:
-        m.post(f'{GOOGLE_BASE_URL}{PASSWORD_VERIFY}', payload=auth_response)
-        m.post(f'{API_BASE_URL}{SESSIONS}', payload=session_response)
-        m.get(f'{API_BASE_URL}{USERS}/1234{PODS}?include=&perpage=1&page=1&timestamp=1640995200.0', payload=pods_response)
+    session = credentials_session(pods_response)
 
-        async with aiohttp.ClientSession() as session:
-            client = PodPointClient(username="1233", password="1234", session=session, include_timestamp=True)
-            pods = await client.async_credentials_verified()
-            assert pods is True
+    client = PodPointClient(username="1233", password="1234", session=session, include_timestamp=True)
+    pods = await client.async_credentials_verified()
+    assert pods is True
 
-@pytest.mark.asyncio
-@freeze_time("Jan 1st, 2022")
-async def test_async_credentials_verified_returns_false_if_no_pods():
-    auth_response = {
-        "idToken": "1234",
-        "expiresIn": "1234",
-        "refreshToken": "1234"
-    }
-    session_response = {
-        "sessions": {
-            "id": "1234",
-            "user_id": "1234"
-        }
-    }
-    pods_response = {
-        "pods": []
-    }
-    
-    with aioresponses() as m:
-        m.post(f'{GOOGLE_BASE_URL}{PASSWORD_VERIFY}', payload=auth_response)
-        m.post(f'{API_BASE_URL}{SESSIONS}', payload=session_response)
-        m.get(f'{API_BASE_URL}{USERS}/1234{PODS}?include=&perpage=1&page=1&timestamp=1640995200.0', payload=pods_response)
-
-        async with aiohttp.ClientSession() as session:
-            client = PodPointClient(username="1233", password="1234", session=session, include_timestamp=True)
-            pods = await client.async_credentials_verified()
-            assert pods is False
+    method, url, request = session.calls[-1]
+    assert (method, request["params"]["perpage"], request["params"]["page"]) == ("GET", 1, 1)
+    assert "include" not in request["params"]
 
 @pytest.mark.asyncio
 @freeze_time("Jan 1st, 2022")
-async def test_async_credentials_verified_returns_false_if_body_unexpected():
-    auth_response = {
-        "idToken": "1234",
-        "expiresIn": "1234",
-        "refreshToken": "1234"
-    }
-    session_response = {
-        "sessions": {
-            "id": "1234",
-            "user_id": "1234"
-        }
-    }
-    pods_response = { "foo": "bar" }
-    
-    with aioresponses() as m:
-        m.post(f'{GOOGLE_BASE_URL}{PASSWORD_VERIFY}', payload=auth_response)
-        m.post(f'{API_BASE_URL}{SESSIONS}', payload=session_response)
-        m.get(f'{API_BASE_URL}{USERS}/1234{PODS}?include=&perpage=1&page=1&timestamp=1640995200.0', payload=pods_response)
+async def test_async_credentials_verified_returns_true_if_no_pods():
+    """An account with no charger linked yet"""
+    client = PodPointClient(username="1233", password="1234", session=credentials_session({"pods": []}), include_timestamp=True)
+    pods = await client.async_credentials_verified()
+    assert pods is True
 
-        async with aiohttp.ClientSession() as session:
-            client = PodPointClient(username="1233", password="1234", session=session, include_timestamp=True)
-            pods = await client.async_credentials_verified()
-            assert pods is False
+@pytest.mark.asyncio
+@freeze_time("Jan 1st, 2022")
+async def test_async_credentials_verified_returns_true_if_body_unexpected():
+    client = PodPointClient(username="1233", password="1234", session=credentials_session({ "foo": "bar" }), include_timestamp=True)
+    pods = await client.async_credentials_verified()
+    assert pods is True
 
 @pytest.mark.asyncio
 @freeze_time("Jan 1st, 2022")

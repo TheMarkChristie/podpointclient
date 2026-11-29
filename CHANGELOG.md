@@ -1,5 +1,12 @@
 # Pod Point Client Changelog
 
+## v1.7.3
+
+* Fix `Pod.charge_mode` raising `NameError` for a charge override that is neither active nor manual (`_LOGGER` was not
+  defined in `pod.py`); it now logs a warning and returns `None`
+* Fix `ChargeOverride.to_json()` raising `NameError` (`json` was not imported)
+* The SMS sign-in test and the empty-account tests now run without a mock library that fails on current `aiohttp`
+
 ## v1.6.0
 
 * Add getting connection status from API:

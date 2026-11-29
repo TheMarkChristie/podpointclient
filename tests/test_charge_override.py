@@ -25,6 +25,9 @@ def test_complete_charge_override():
         "ends_at": "2022-01-01T03:02:01+00:00"
     }
 
+    # 28 Nov 2026 clean-up (P9-6): to_json raised NameError, json was never imported
+    assert json.loads(charge_override.to_json()) == charge_override.dict
+
     # Test active
     assert charge_override.active is True
     assert charge_override.remaining_time == timedelta(hours=3, minutes=2, seconds=1)

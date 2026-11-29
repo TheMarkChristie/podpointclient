@@ -89,3 +89,58 @@ class Mocks:
         path = f'fixtures/{fixture_name}.json'
         abs_file_path = os.path.join(file_location, path)
         return json.load(open(abs_file_path))
+
+
+# 28 Nov 2026 clean-up (P9-5): a stand-in for aiohttp.ClientSession that answers from a route table, so the sign-in
+# tests run whatever aiohttp and aioresponses are installed (aioresponses 0.7.9 cannot build a response under
+# aiohttp 3.14: "missing 1 required keyword-only argument: 'stream_writer'"). Nothing reaches the network.
+class StandInResponse:
+    """What the client reads from a response: status, json() and text()"""
+    def __init__(self, status, payload):
+        self.status = status
+        self._payload = payload
+
+    async def json(self):
+        return self._payload
+
+    async def text(self):
+        return json.dumps(self._payload)
+
+
+class StandInCall:
+    """What session.post() returns: awaited by the API wrapper, used with `async with` by the SMS requests"""
+    def __init__(self, response):
+        self._response = response
+
+    def __await__(self):
+        async def answer():
+            return self._response
+        return answer().__await__()
+
+    async def __aenter__(self):
+        return self._response
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+
+class StandInSession:
+    """routes: (method, url, [(status, payload), ...]); answers are given in turn and the last one repeats.
+    Every request is kept in .calls as (method, url, keyword arguments)."""
+    def __init__(self, routes):
+        self.routes = [(method, url, list(answers)) for method, url, answers in routes]
+        self.calls = []
+
+    def _answer(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        for route_method, route_url, answers in self.routes:
+            if route_method == method and route_url == url:
+                status, payload = answers.pop(0) if len(answers) > 1 else answers[0]
+                return StandInCall(StandInResponse(status, payload))
+        raise AssertionError(f"unexpected {method} {url}")
+
+    def get(self, url, **kwargs):
+        return self._answer("GET", url, **kwargs)
+
+    def post(self, url, **kwargs):
+        return self._answer("POST", url, **kwargs)

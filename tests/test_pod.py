@@ -9,6 +9,10 @@ from datetime import datetime, timezone, timedelta
 import pytz
 
 from podpointclient.schedule import Schedule, ScheduleStatus
+import logging
+from freezegun import freeze_time
+from podpointclient.charge_mode import ChargeMode
+from podpointclient.charge_override import ChargeOverride
 
 
 def load_fixture(name: str) -> JsonPayload:
@@ -232,3 +236,35 @@ def test_serialisation():
     assert pod.location.to_json() == '{"lat": 51.4995, "lng": 0.1248}'
     assert pod.statuses[0].to_json() == '{"id": 2, "name": "Charging", "key_name": "charging", "label": "Charging", "door": "A", "door_id": 1}'
     assert pod.firmware.to_json() == '{"serial_number": "123456789", "version_info": {"manifest_id": "A30P-3.1.22-00001"}, "update_status": {"is_update_available": false}}'
+
+
+# 28 Nov 2026 clean-up (P9-6): an override that is neither active nor manual raised NameError (_LOGGER was never
+# defined in pod.py); it now logs a warning and the charge mode reads None
+@freeze_time("Jan 1st, 2022")
+def test_charge_mode_for_overrides_that_are_neither_active_nor_manual(caplog):
+    pod = Pod(data=complete_pod_fixture())
+
+    # Smart Charge Mode switched off, not yet acknowledged by the charger: received_at is null
+    pod.charge_override = ChargeOverride(data={
+        "ppid": "PSL-254321", "requested_at": "2022-01-01T00:00:00.000Z", "received_at": None, "ends_at": None})
+    with caplog.at_level(logging.WARNING):
+        assert pod.charge_mode is None
+    assert "Unable to caclculate charge mode" in caplog.text
+
+    # an override whose end has passed
+    pod.charge_override = ChargeOverride(data={
+        "ppid": "PSL-254321", "requested_at": "2021-12-31T20:00:00.000Z", "received_at": "2021-12-31T20:00:00.000Z",
+        "ends_at": "2021-12-31T23:00:00.000Z"})
+    assert pod.charge_mode is None
+
+    # still: acknowledged manual mode, a running override, and no override
+    pod.charge_override = ChargeOverride(data={
+        "ppid": "PSL-254321", "requested_at": "2021-12-31T20:00:00.000Z", "received_at": "2021-12-31T20:00:00.000Z",
+        "ends_at": None})
+    assert pod.charge_mode == ChargeMode.MANUAL
+    pod.charge_override = ChargeOverride(data={
+        "ppid": "PSL-254321", "requested_at": "2022-01-01T00:00:00.000Z", "received_at": "2022-01-01T00:00:00.000Z",
+        "ends_at": "2022-01-01T03:00:00.000Z"})
+    assert pod.charge_mode == ChargeMode.OVERRIDE
+    pod.charge_override = None
+    assert pod.charge_mode == ChargeMode.SMART
